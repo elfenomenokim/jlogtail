@@ -3,6 +3,7 @@ import json
 import os
 import warnings
 from ._native import DEFAULT_MAX_BYTES
+from ._native import count_newlines_raw as _count_newlines_raw
 from ._native import read_forward_raw as _read_forward_raw
 from ._native import select_native as _select_native_raw
 from ._native import tail_raw as _tail_raw
@@ -104,4 +105,17 @@ def select_native(path):
     return json.loads(metadata), [json.loads(row) for row in rows]
 
 
-__all__ = ["DEFAULT_MAX_BYTES", "tail", "tail_window", "read_forward", "select_native"]
+def count_newlines(source, limit):
+    """Count newline bytes in the first `limit` bytes of a file, never reading past it.
+
+    `source` is a path or an open binary file (POSIX: read through /dev/fd, so
+    the same file is counted even if its path was replaced; the file object's
+    position is not moved). Returns `(count, bytes_read)`; `bytes_read < limit`
+    means the file ended first.
+    """
+    if isinstance(source, (str, bytes, os.PathLike)):
+        return _count_newlines_raw(os.fsdecode(source), max(0, int(limit)))
+    return _count_newlines_raw(f"/dev/fd/{source.fileno()}", max(0, int(limit)))
+
+
+__all__ = ["DEFAULT_MAX_BYTES", "tail", "tail_window", "read_forward", "select_native", "count_newlines"]

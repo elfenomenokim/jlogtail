@@ -3,6 +3,26 @@
 All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project uses `MAJOR.MINOR.PATCH`.
 
+## [0.3.3] - 2026-12-05
+
+### Added
+
+- `jlogtail.count_newlines(source, limit)`: counts newline bytes in the first
+  `limit` bytes of a path or an open binary file with positioned reads and
+  memchr, never reading past `limit`. Returns `(count, bytes_read)`;
+  `bytes_read < limit` means the file ended first. An open file is read through
+  `/dev/fd` on POSIX, so its position is not moved. A missing path raises
+  `FileNotFoundError`.
+
+### Performance
+
+- Measured as the Orbit host's transcript cursor count (`_local_newline_count_up_to`,
+  M5, hot page cache, median of 7) against the previous Python chunk loop:
+  2.2 GB 271 -> 146 ms, 944 MB 153 -> 63 ms, 146 MB 34.5 -> 8.9 ms; a 398 MB
+  file 31.5 -> 27.4 ms and a 267 MB file 17.8 -> 17.6 ms. Results matched the
+  Python loop on 200 path and open-file checks (value, end-of-file answer and
+  final file position).
+
 ## [0.3.2] - 2026-11-23
 
 ### Added

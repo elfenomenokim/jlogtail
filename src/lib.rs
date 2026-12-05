@@ -1624,6 +1624,20 @@ fn cli_entry(py: Python<'_>) -> PyResult<()> {
     run_cli(args).map_err(pyo3::exceptions::PyRuntimeError::new_err)
 }
 
+/// Count newline bytes in the first `limit` bytes of `path`, from offset 0.
+/// Returns `(newlines, bytes_read)`; `bytes_read < limit` means the file ended
+/// first. Reads are positioned, so a duplicated descriptor's offset is untouched.
+#[cfg(feature = "extension-module")]
+#[pyfunction]
+fn count_newlines_raw(py: Python<'_>, path: &str, limit: u64) -> PyResult<(u64, u64)> {
+    let path = path.to_owned();
+    py.detach(move || {
+        let file = File::open(&path)?;
+        count_newlines_prefix(&file, limit)
+    })
+    .map_err(PyErr::from) // NotFound -> FileNotFoundError, like Python's open()
+}
+
 #[cfg(feature = "extension-module")]
 #[pymodule]
 fn _native(m: &Bound<'_, PyModule>) -> PyResult<()> {
@@ -1633,13 +1647,66 @@ fn _native(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(tail_window_raw, m)?)?;
     m.add_function(wrap_pyfunction!(read_forward_raw, m)?)?;
     m.add_function(wrap_pyfunction!(cli_entry, m)?)?;
+    m.add_function(wrap_pyfunction!(count_newlines_raw, m)?)?;
     Ok(())
+}
+
+/// Count `\n` bytes in the first `limit` bytes of `file`, from offset 0, with
+/// positioned reads. Returns `(newlines, bytes_read)`; a short count means EOF.
+pub fn count_newlines_prefix(file: &File, limit: u64) -> std::io::Result<(u64, u64)> {
+    const CHUNK: u64 = 1 << 20;
+    let mut buf = vec![0u8; usize::try_from(CHUNK.min(limit.max(1))).unwrap_or(1 << 20)];
+    let (mut offset, mut count) = (0u64, 0u64);
+    while offset < limit {
+        let want = usize::try_from((limit - offset).min(buf.len() as u64)).unwrap_or(buf.len());
+        let got = read_once_at(file, &mut buf[..want], offset)?;
+        if got == 0 {
+            break;
+        }
+        count += memchr::memchr_iter(b'\n', &buf[..got]).count() as u64;
+        offset += got as u64;
+    }
+    Ok((count, offset))
+}
+
+#[cfg(unix)]
+fn read_once_at(file: &File, buf: &mut [u8], offset: u64) -> std::io::Result<usize> {
+    use std::os::unix::fs::FileExt;
+    loop {
+        match file.read_at(buf, offset) {
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+            other => return other,
+        }
+    }
+}
+
+#[cfg(windows)]
+fn read_once_at(file: &File, buf: &mut [u8], offset: u64) -> std::io::Result<usize> {
+    use std::os::windows::fs::FileExt;
+    loop {
+        match file.seek_read(buf, offset) {
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+            other => return other,
+        }
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn count_newlines_prefix_stops_at_limit_and_reports_eof() {
+        let path = std::env::temp_dir().join(format!("jlogtail-count-{}.jsonl", std::process::id()));
+        std::fs::write(&path, b"a\nbb\n\ncc").unwrap();
+        let file = File::open(&path).unwrap();
+        std::fs::remove_file(&path).unwrap();
+        assert_eq!(count_newlines_prefix(&file, 0).unwrap(), (0, 0));
+        assert_eq!(count_newlines_prefix(&file, 2).unwrap(), (1, 2));
+        assert_eq!(count_newlines_prefix(&file, 6).unwrap(), (3, 6));
+        assert_eq!(count_newlines_prefix(&file, 100).unwrap(), (3, 8));
+    }
 
     // The reference tail treats a user message without a representable content
     // array as a barrier; skipping it would let the scan cross a gap.
