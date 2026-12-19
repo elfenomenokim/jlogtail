@@ -14,9 +14,9 @@ All notable changes to this project are documented here. The format follows
 
 ### Performance
 
-- Opening FH routing snapshots (M5, median of 15, interleaved), with the hint against Python
-  alone: 39.7 MB 347 -> 139 ms, 17.7 MB 156 -> 69 ms, 1.6 MB 14.7 -> 8.8 ms. Files under
-  1 MB do not change measurably.
+- Opening FH routing snapshots (M5, median of 41, interleaved; middle of three runs), Python
+  alone against the hint: 39.7 MB 24.5 -> 11.3 ms, 17.7 MB 25.8 -> 14.5 ms, 4.6 MB 6.0 -> 3.7 ms.
+  Snapshots under 1 MB open up to 0.1 ms slower.
 
 ## [0.3.4] - 2026-12-19
 
