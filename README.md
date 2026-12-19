@@ -95,6 +95,8 @@ The Python module provides `jlogtail.tail(path, lines=10, byte_window=None, max_
 
 `jlogtail.learning_window(path, end, max_bytes, lines, fields)` returns the same window with worker-outcome events already decoded and cut down to `fields`; it raises `ValueError` when a row might not decode exactly as `json.loads` would.
 
+`jlogtail._native.routing_directory_complete(text)` is an internal hint for FH's routing snapshot reader: `True` when the JSON object at the start of `text` is complete, `False` when more text is needed, `None` when Python should decide.
+
 ## Limits
 
 The benchmark and demo ran on macOS arm64. Linux and Windows builds have not been exercised. Follow compares platform file IDs and resets when it observes a shorter file. The benchmark ran on macOS arm64; Linux and Windows follow behavior has not been exercised. A filter requires valid JSON. A follow poll waits for the newline that completes each row. Records larger than `--max-bytes` (default 64 MiB) are skipped with a clear `stderr` marker (or Python `RuntimeWarning` and metadata count) rather than buffering past the ceiling.

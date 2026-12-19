@@ -95,6 +95,8 @@ Python 모듈의 `jlogtail.tail(path, lines=10, byte_window=None, max_bytes=jlog
 
 `jlogtail.learning_window(path, end, max_bytes, lines, fields)`는 같은 창의 작업 결과 이벤트를 해석해 `fields`만 남겨 반환합니다. `json.loads`와 똑같이 해석된다고 보장할 수 없는 행이 있으면 `ValueError`를 냅니다.
 
+`jlogtail._native.routing_directory_complete(text)`는 FH 라우팅 스냅샷을 읽을 때 쓰는 내부용 힌트입니다. `text` 맨 앞의 JSON 객체가 완성되었으면 `True`, 내용이 더 필요하면 `False`, Python이 판단해야 하면 `None`을 반환합니다.
+
 ## 제한
 
 macOS arm64에서 빌드와 예시를 확인했습니다. Linux와 Windows 빌드는 아직 실행하지 않았습니다. follow는 플랫폼 파일 ID를 비교하고 파일 크기가 줄어든 것을 확인하면 위치를 초기화합니다. 성능 측정은 macOS arm64에서만 했으며, Linux와 Windows의 follow 동작은 실행하지 않았습니다. 필터는 올바른 JSON 행이 필요합니다. follow는 각 행의 줄바꿈이 기록될 때까지 기다립니다. `--max-bytes`(기본 64 MiB)를 넘는 행은 무제한으로 버퍼링하지 않고 건너뛴 뒤 `stderr` 경고(Python에서는 `RuntimeWarning` 및 메타데이터)로 알립니다.

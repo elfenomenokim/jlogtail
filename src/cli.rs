@@ -365,7 +365,7 @@ fn execute(o: Options) -> Result<(), String> {
         pending: Vec::new(),
         skip_oversized: follow_skip_oversized,
     };
-    let mut buf = vec![0u8; o.max_bytes.min(CHUNK).max(1)];
+    let mut buf = vec![0u8; o.max_bytes.clamp(1, CHUNK)];
     loop {
         thread::sleep(Duration::from_millis(o.poll_ms.max(10)));
         let id_before = match identity(&o.path) {
@@ -532,7 +532,7 @@ mod tests {
             pending: Vec::new(),
             skip_oversized: window.trailing_oversized,
         };
-        let mut buf = vec![0u8; o.max_bytes.min(CHUNK).max(1)];
+        let mut buf = vec![0u8; o.max_bytes.clamp(1, CHUNK)];
         let mut out = Vec::new();
         let mut err = Vec::new();
 
@@ -577,7 +577,7 @@ mod tests {
             pending: Vec::new(),
             skip_oversized: window.trailing_oversized,
         };
-        let mut buf = vec![0u8; o.max_bytes.min(CHUNK).max(1)];
+        let mut buf = vec![0u8; o.max_bytes.clamp(1, CHUNK)];
         let mut out = Vec::new();
         let mut err = Vec::new();
 

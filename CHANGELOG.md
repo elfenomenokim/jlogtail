@@ -3,6 +3,21 @@
 All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project uses `MAJOR.MINOR.PATCH`.
 
+## [0.3.5] - 2026-12-19
+
+### Added
+
+- `jlogtail._native.routing_directory_complete(text)`: tells FH's routing snapshot reader whether
+  the JSON object at the start of `text` is complete (`True`), still needs more text (`False`),
+  or should be left to Python (`None`). It decodes nothing for the caller; Python still parses
+  and validates the object.
+
+### Performance
+
+- Opening FH routing snapshots (M5, median of 15, interleaved), with the hint against Python
+  alone: 39.7 MB 347 -> 139 ms, 17.7 MB 156 -> 69 ms, 1.6 MB 14.7 -> 8.8 ms. Files under
+  1 MB do not change measurably.
+
 ## [0.3.4] - 2026-12-19
 
 ### Added

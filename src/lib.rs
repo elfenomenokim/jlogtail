@@ -694,7 +694,7 @@ fn classify(row: &Value) -> &'static str {
             || content.iter().any(|part| {
                 part.get("text")
                     .and_then(Value::as_str)
-                    .map_or(true, str::is_empty)
+                    .is_none_or(str::is_empty)
             }))
     {
         return "barrier";
@@ -702,7 +702,7 @@ fn classify(row: &Value) -> &'static str {
     if content.iter().any(|part| {
         part.get("text")
             .and_then(Value::as_str)
-            .map_or(false, |s| !s.is_empty())
+            .is_some_and(|s| !s.is_empty())
     }) {
         "candidate"
     } else {
@@ -2128,6 +2128,24 @@ fn learning_window(
     Ok((meta.into_any().unbind(), list.into_any().unbind()))
 }
 
+// Pure framing hint: Python still decodes the directory, checks duplicate keys,
+// and validates its byte ranges against the pinned file. No strings or numbers
+// from serde are returned to Python.
+#[cfg(any(test, feature = "extension-module"))]
+#[forbid(unsafe_code)]
+#[cfg_attr(feature = "extension-module", pyfunction)]
+fn routing_directory_complete(text: &str) -> Option<bool> {
+    if !text.starts_with('{') {
+        return None;
+    }
+    let mut objects = serde_json::Deserializer::from_str(text).into_iter::<IgnoredAny>();
+    match objects.next()? {
+        Ok(_) => Some(true),
+        Err(err) if err.is_eof() => Some(false),
+        Err(_) => None,
+    }
+}
+
 #[cfg(feature = "extension-module")]
 #[pymodule]
 fn _native(m: &Bound<'_, PyModule>) -> PyResult<()> {
@@ -2139,6 +2157,7 @@ fn _native(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(cli_entry, m)?)?;
     m.add_function(wrap_pyfunction!(count_newlines_raw, m)?)?;
     m.add_function(wrap_pyfunction!(learning_window, m)?)?;
+    m.add_function(wrap_pyfunction!(routing_directory_complete, m)?)?;
     Ok(())
 }
 
@@ -2186,6 +2205,20 @@ fn read_once_at(file: &File, buf: &mut [u8], offset: u64) -> std::io::Result<usi
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn routing_directory_framing_stops_at_the_object_end() {
+        let directory = r#"{"결정":[0,2,[["s}","\\\""]],[],[]],"n":{}}"#;
+        for (end, _) in directory.char_indices().skip(1) {
+            assert_eq!(routing_directory_complete(&directory[..end]), Some(false));
+        }
+        assert_eq!(
+            routing_directory_complete(&format!("{directory},\"batches\":{{")),
+            Some(true)
+        );
+        assert_eq!(routing_directory_complete(r#"{"a":}"#), None);
+        assert_eq!(routing_directory_complete("[1]"), None);
+    }
 
     #[test]
     fn count_newlines_prefix_stops_at_limit_and_reports_eof() {
@@ -2288,7 +2321,7 @@ mod tests {
         let head = r#"{"type":"response_item","payload":{"type":"function_call_output","output":""#;
         let tail = r#""}}"#;
         out.extend_from_slice(head.as_bytes());
-        out.extend(std::iter::repeat(b'x').take(327680 - head.len() - tail.len()));
+        out.extend(std::iter::repeat_n(b'x', 327680 - head.len() - tail.len()));
         out.extend_from_slice(tail.as_bytes());
         out.push(b'\n');
         assert_eq!(out.len(), 393216);
