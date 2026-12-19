@@ -1,7 +1,10 @@
 #[cfg(feature = "extension-module")]
 use pyo3::prelude::*;
 mod cli;
+use serde::de::{DeserializeSeed, Deserializer, IgnoredAny, MapAccess, Visitor};
+use serde::Deserialize;
 use serde_json::{json, Value};
+use std::borrow::Cow;
 use std::fs::File;
 use std::io::{Read, Seek, SeekFrom};
 use std::path::Path;
@@ -1638,6 +1641,493 @@ fn count_newlines_raw(py: Python<'_>, path: &str, limit: u64) -> PyResult<(u64, 
     .map_err(PyErr::from) // NotFound -> FileNotFoundError, like Python's open()
 }
 
+/// A JSON value borrowed from one log row. Numbers keep Python's int/float split.
+#[derive(Debug, Clone, PartialEq)]
+pub enum LearningValue<'a> {
+    Null,
+    Bool(bool),
+    Int(i64),
+    UInt(u64),
+    Float(f64),
+    Str(Cow<'a, str>),
+    List(Vec<LearningValue<'a>>),
+    Map(Vec<(Cow<'a, str>, LearningValue<'a>)>),
+}
+
+/// The nested objects the selector trims. Everything else is kept whole (`Leaf`).
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Shape {
+    Leaf,
+    Routing,
+    Selection,
+    Selected,
+    Facts,
+    Measurements,
+    History,
+}
+
+const PROFILE_KEYS: &[(&str, Shape)] = &[
+    ("modelRevision", Shape::Leaf),
+    ("effort", Shape::Leaf),
+    ("harness", Shape::Leaf),
+    ("providerRoute", Shape::Leaf),
+];
+const FACT_KEYS: &[(&str, Shape)] = &[
+    ("executionHistory", Shape::Leaf),
+    ("assignedKind", Shape::Leaf),
+    ("kind", Shape::Leaf),
+    ("model", Shape::Leaf),
+    ("modelRevision", Shape::Leaf),
+    ("effort", Shape::Leaf),
+    ("family", Shape::Leaf),
+    ("harness", Shape::Leaf),
+    ("providerRoute", Shape::Leaf),
+    ("selectionOrigin", Shape::Leaf),
+    ("kindConfidence", Shape::Leaf),
+    ("routing", Shape::Routing),
+];
+const HISTORY_KEYS: &[(&str, Shape)] = &[
+    ("originalAnchor", Shape::Leaf),
+    ("complete", Shape::Leaf),
+    ("mixedProfile", Shape::Leaf),
+    ("quotaContinuation", Shape::Leaf),
+    ("attempts", Shape::Leaf),
+];
+
+impl Shape {
+    fn top(field: &str) -> Shape {
+        match field {
+            "routing" => Shape::Routing,
+            "settledFacts" => Shape::Facts,
+            "measurements" => Shape::Measurements,
+            "executionHistory" => Shape::History,
+            _ => Shape::Leaf,
+        }
+    }
+
+    fn keys(self) -> &'static [(&'static str, Shape)] {
+        match self {
+            Shape::Leaf => &[],
+            Shape::Routing => &[("selection", Shape::Selection)],
+            Shape::Selection => &[("selected", Shape::Selected)],
+            Shape::Selected => PROFILE_KEYS,
+            Shape::Facts => FACT_KEYS,
+            Shape::Measurements => &[("reportAnchor", Shape::Leaf)],
+            Shape::History => HISTORY_KEYS,
+        }
+    }
+
+    /// Build the trimmed object. An empty source object is falsy in Python and stays as it is.
+    fn finish<'a>(self, mut slots: Vec<Option<LearningValue<'a>>>, empty: bool) -> Result<LearningValue<'a>, String> {
+        use LearningValue::{List, Map, Null};
+        if empty {
+            return Ok(Map(Vec::new()));
+        }
+        let keys = self.keys();
+        Ok(match self {
+            Shape::Leaf => unreachable!("leaf values are not collected"),
+            // A missing, null or empty selected profile leaves nothing to keep.
+            Shape::Selection => slots[0].take().unwrap_or(Null),
+            Shape::Routing => match slots[0].take() {
+                Some(Map(selected)) if !selected.is_empty() => Map(vec![(
+                    "selection".into(),
+                    Map(vec![("selected".into(), Map(selected))]),
+                )]),
+                _ => Map(Vec::new()),
+            },
+            // These read with dict.get: an absent key becomes None.
+            Shape::Selected | Shape::Measurements => Map(keys
+                .iter()
+                .zip(slots)
+                .map(|((key, _), value)| ((*key).into(), value.unwrap_or(Null)))
+                .collect()),
+            Shape::Facts | Shape::History => {
+                let mut out = Vec::with_capacity(slots.len());
+                for ((key, _), value) in keys.iter().zip(slots) {
+                    let value = match (*key, value) {
+                        (_, None) => continue,
+                        ("routing", Some(Map(routing))) if routing.is_empty() => continue,
+                        ("routing" | "attempts", Some(Null)) => continue,
+                        ("attempts", Some(List(attempts))) if attempts.is_empty() => continue,
+                        ("attempts", Some(List(attempts))) => List(attempts.into_iter().filter_map(trim_attempt).collect()),
+                        ("attempts", Some(_)) => return Err("attempts is not a list".into()),
+                        (_, Some(value)) => value,
+                    };
+                    out.push(((*key).into(), value));
+                }
+                Map(out)
+            }
+        })
+    }
+}
+
+fn trim_attempt(attempt: LearningValue<'_>) -> Option<LearningValue<'_>> {
+    let LearningValue::Map(entries) = attempt else { return None };
+    let (mut started, mut cause) = (LearningValue::Null, LearningValue::Null);
+    for (key, value) in entries {
+        match key.as_ref() {
+            "startedAt" => started = value,
+            "failureCause" => cause = value,
+            _ => {}
+        }
+    }
+    Some(LearningValue::Map(vec![("startedAt".into(), started), ("failureCause".into(), cause)]))
+}
+
+/// Reads one value out of text serde_json has already accepted as JSON.
+struct Leaf<'a> {
+    text: &'a str,
+    at: usize,
+}
+
+impl<'a> Leaf<'a> {
+    fn parse(text: &'a str) -> Result<LearningValue<'a>, String> {
+        Leaf { text, at: 0 }.value(0)
+    }
+
+    fn peek(&mut self) -> u8 {
+        let bytes = self.text.as_bytes();
+        while matches!(bytes.get(self.at), Some(b' ' | b'\t' | b'\n' | b'\r')) {
+            self.at += 1;
+        }
+        bytes.get(self.at).copied().unwrap_or(0)
+    }
+
+    fn string(&mut self) -> Result<Cow<'a, str>, String> {
+        let start = self.at;
+        let bytes = self.text.as_bytes();
+        let mut at = start + 1;
+        let mut escaped = false;
+        loop {
+            match memchr::memchr2(b'"', b'\\', &bytes[at.min(bytes.len())..]) {
+                Some(i) if bytes[at + i] == b'"' => {
+                    at += i;
+                    break;
+                }
+                Some(i) => {
+                    escaped = true;
+                    at += i + 2;
+                }
+                None => return Err("unterminated string".into()),
+            }
+        }
+        self.at = at + 1;
+        if escaped {
+            // Fails on a lone surrogate, which Python keeps but UTF-8 cannot hold.
+            serde_json::from_str(&self.text[start..=at]).map(Cow::Owned).map_err(|e| e.to_string())
+        } else {
+            Ok(Cow::Borrowed(&self.text[start + 1..at]))
+        }
+    }
+
+    fn value(&mut self, depth: usize) -> Result<LearningValue<'a>, String> {
+        if depth > 128 {
+            return Err("value nested too deeply".into());
+        }
+        match self.peek() {
+            b'"' => self.string().map(LearningValue::Str),
+            b'{' => {
+                self.at += 1;
+                let mut entries = Vec::new();
+                loop {
+                    match self.peek() {
+                        b'}' => break,
+                        b',' => self.at += 1,
+                        b'"' => {
+                            let key = self.string()?;
+                            if self.peek() != b':' {
+                                return Err("expected a colon".into());
+                            }
+                            self.at += 1;
+                            entries.push((key, self.value(depth + 1)?));
+                        }
+                        _ => return Err("expected an object key".into()),
+                    }
+                }
+                self.at += 1;
+                Ok(LearningValue::Map(entries))
+            }
+            b'[' => {
+                self.at += 1;
+                let mut items = Vec::new();
+                loop {
+                    match self.peek() {
+                        b']' => break,
+                        b',' => self.at += 1,
+                        _ => items.push(self.value(depth + 1)?),
+                    }
+                }
+                self.at += 1;
+                Ok(LearningValue::List(items))
+            }
+            _ => {
+                let rest = &self.text[self.at..];
+                let len = rest
+                    .find(|c: char| !(c.is_ascii_alphanumeric() || matches!(c, '+' | '-' | '.')))
+                    .unwrap_or(rest.len());
+                let token = &rest[..len];
+                self.at += len;
+                match token {
+                    "null" => Ok(LearningValue::Null),
+                    "true" => Ok(LearningValue::Bool(true)),
+                    "false" => Ok(LearningValue::Bool(false)),
+                    _ if token.contains(['.', 'e', 'E']) => {
+                        token.parse().map(LearningValue::Float).map_err(|_| "invalid number".into())
+                    }
+                    _ => token
+                        .parse()
+                        .map(LearningValue::Int)
+                        .or_else(|_| token.parse().map(LearningValue::UInt))
+                        .map_err(|_| "integer outside 64 bits".into()),
+                }
+            }
+        }
+    }
+}
+
+/// An object key, borrowed unless it holds an escape.
+struct KeySeed;
+
+impl<'de> DeserializeSeed<'de> for KeySeed {
+    type Value = Cow<'de, str>;
+    fn deserialize<D: Deserializer<'de>>(self, deserializer: D) -> Result<Self::Value, D::Error> {
+        deserializer.deserialize_str(self)
+    }
+}
+
+impl<'de> Visitor<'de> for KeySeed {
+    type Value = Cow<'de, str>;
+    fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        f.write_str("an object key")
+    }
+    fn visit_borrowed_str<E>(self, key: &'de str) -> Result<Self::Value, E> {
+        Ok(Cow::Borrowed(key))
+    }
+    fn visit_str<E>(self, key: &str) -> Result<Self::Value, E> {
+        Ok(Cow::Owned(key.to_owned()))
+    }
+}
+
+/// Read the wanted keys of one object and skip every other value unparsed.
+/// A repeated key keeps its last value, as Python's decoder does.
+fn read_slots<'de, A: MapAccess<'de>>(
+    map: &mut A,
+    len: usize,
+    find: impl Fn(&str) -> Option<(usize, Shape)>,
+) -> Result<(Vec<Option<LearningValue<'de>>>, bool), A::Error> {
+    let mut slots = vec![None; len];
+    let mut empty = true;
+    while let Some(key) = map.next_key_seed(KeySeed)? {
+        empty = false;
+        match find(&key) {
+            Some((slot, shape)) => slots[slot] = Some(map.next_value_seed(shape)?),
+            None => {
+                map.next_value::<IgnoredAny>()?;
+            }
+        }
+    }
+    Ok((slots, empty))
+}
+
+impl<'de> DeserializeSeed<'de> for Shape {
+    type Value = LearningValue<'de>;
+    fn deserialize<D: Deserializer<'de>>(self, deserializer: D) -> Result<Self::Value, D::Error> {
+        if self == Shape::Leaf {
+            let raw = <&'de serde_json::value::RawValue>::deserialize(deserializer)?;
+            return Leaf::parse(raw.get()).map_err(serde::de::Error::custom);
+        }
+        deserializer.deserialize_any(self)
+    }
+}
+
+impl<'de> Visitor<'de> for Shape {
+    type Value = LearningValue<'de>;
+    fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        f.write_str("an object or null")
+    }
+    fn visit_unit<E>(self) -> Result<Self::Value, E> {
+        Ok(LearningValue::Null)
+    }
+    fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
+        let keys = self.keys();
+        let (slots, empty) = read_slots(&mut map, keys.len(), |key| {
+            keys.iter().position(|(name, _)| *name == key).map(|slot| (slot, keys[slot].1))
+        })?;
+        self.finish(slots, empty).map_err(serde::de::Error::custom)
+    }
+}
+
+struct RowVisitor<'f>(&'f [String]);
+
+impl<'de> Visitor<'de> for RowVisitor<'_> {
+    type Value = Vec<Option<LearningValue<'de>>>;
+    fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        f.write_str("an outcome row object")
+    }
+    fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
+        let find = |key: &str| self.0.iter().position(|f| f == key).map(|slot| (slot, Shape::top(key)));
+        Ok(read_slots(&mut map, self.0.len(), find)?.0)
+    }
+}
+
+/// One row of a learning window.
+#[derive(Debug, PartialEq)]
+pub enum LearningRow<'a> {
+    /// A `record` or `lifecycle` event cut down to the requested fields, in their order.
+    Event(Vec<(&'a str, LearningValue<'a>)>),
+    /// Any other valid row (defect, metadata, legacy): the caller decodes it whole.
+    Whole(&'a str),
+}
+
+/// Limits a skipped value must stay within. Python decodes the whole row, so it
+/// raises on a huge integer or deep nesting even in a field the selector drops.
+/// The digit bound is the lowest limit Python can be set to (its default is
+/// 4300); the depth bound is far below any supported recursion limit. Real rows
+/// nest 9 deep. Digits and brackets inside strings may refuse a row too, which
+/// only costs the caller its own decode.
+const LEARNING_MAX_DIGITS: usize = 640;
+const LEARNING_MAX_DEPTH: usize = 256;
+
+fn within_python_limits(line: &str) -> bool {
+    let bytes = line.as_bytes();
+    // A longer digit run must cover one of these positions.
+    let digits_ok = (0..bytes.len()).step_by(LEARNING_MAX_DIGITS).all(|at| {
+        let before = bytes[..at].iter().rev().take_while(|b| b.is_ascii_digit()).count();
+        let after = bytes[at..].iter().take_while(|b| b.is_ascii_digit()).count();
+        after == 0 || before + after <= LEARNING_MAX_DIGITS
+    });
+    if !digits_ok {
+        return false;
+    }
+    if memchr::memchr2_iter(b'[', b'{', bytes).nth(LEARNING_MAX_DEPTH).is_none() {
+        return true; // Too few brackets to nest that deep.
+    }
+    let (mut depth, mut in_string, mut escaped) = (0usize, false, false);
+    for &byte in bytes {
+        match byte {
+            _ if escaped => escaped = false,
+            b'\\' if in_string => escaped = true,
+            b'"' => in_string = !in_string,
+            _ if in_string => {}
+            b'[' | b'{' => {
+                depth += 1;
+                if depth > LEARNING_MAX_DEPTH {
+                    return false;
+                }
+            }
+            b']' | b'}' => depth = depth.saturating_sub(1),
+            _ => {}
+        }
+    }
+    true
+}
+
+/// Project one row as FH's `worker_routing._learning_event` does. `Err` means
+/// this reader cannot reproduce the Python result exactly and the caller must
+/// use its own decoder.
+pub fn learning_row<'a>(line: &'a str, fields: &'a [String]) -> Result<LearningRow<'a>, String> {
+    if !line.trim_start().starts_with('{') {
+        return Ok(LearningRow::Whole(line));
+    }
+    if !within_python_limits(line) {
+        return Err("a number or nesting may exceed Python's decoder limits".into());
+    }
+    let mut source = serde_json::Deserializer::from_str(line);
+    let slots = source
+        .deserialize_map(RowVisitor(fields))
+        .and_then(|slots| source.end().map(|()| slots))
+        .map_err(|e| e.to_string())?;
+    let text = |name: &str| match fields.iter().position(|f| f == name).map(|i| &slots[i]) {
+        Some(Some(LearningValue::Str(text))) => text.as_ref(),
+        _ => "",
+    };
+    if text("eventId").is_empty() || !matches!(text("event"), "record" | "lifecycle") {
+        return Ok(LearningRow::Whole(line));
+    }
+    Ok(LearningRow::Event(
+        fields.iter().zip(slots).filter_map(|(field, value)| Some((field.as_str(), value?))).collect(),
+    ))
+}
+
+/// Project every non-empty row of a window, oldest first.
+pub fn learning_rows<'a>(text: &'a str, fields: &'a [String]) -> Result<Vec<LearningRow<'a>>, String> {
+    text.split('\n').filter(|line| !line.is_empty()).map(|line| learning_row(line, fields)).collect()
+}
+
+#[cfg(feature = "extension-module")]
+fn learning_value_to_py<'py>(py: Python<'py>, value: &LearningValue) -> PyResult<Bound<'py, PyAny>> {
+    use pyo3::types::{PyBool, PyDict, PyList, PyString};
+    Ok(match value {
+        LearningValue::Null => py.None().into_bound(py),
+        LearningValue::Bool(v) => PyBool::new(py, *v).to_owned().into_any(),
+        LearningValue::Int(v) => v.into_pyobject(py)?.into_any(),
+        LearningValue::UInt(v) => v.into_pyobject(py)?.into_any(),
+        LearningValue::Float(v) => v.into_pyobject(py)?.into_any(),
+        LearningValue::Str(v) => PyString::new(py, v).into_any(),
+        LearningValue::List(items) => {
+            let list = PyList::empty(py);
+            for item in items {
+                list.append(learning_value_to_py(py, item)?)?;
+            }
+            list.into_any()
+        }
+        LearningValue::Map(entries) => {
+            let dict = PyDict::new(py);
+            for (key, item) in entries {
+                dict.set_item(PyString::intern(py, key), learning_value_to_py(py, item)?)?;
+            }
+            dict.into_any()
+        }
+    })
+}
+
+/// Read the same window as `tail_window(path, end=end, max_bytes=max_bytes, lines=lines)`
+/// and return `(meta, rows)`, oldest first. A `record`/`lifecycle` row is a dict holding
+/// only `fields`; any other valid row is its undecoded `str`. Raises `ValueError` when a
+/// row is malformed or cannot be reproduced exactly: decode that window in Python.
+#[cfg(feature = "extension-module")]
+#[pyfunction]
+fn learning_window(
+    py: Python<'_>,
+    path: &str,
+    end: u64,
+    max_bytes: usize,
+    lines: usize,
+    fields: Vec<String>,
+) -> PyResult<(Py<PyAny>, Py<PyAny>)> {
+    use pyo3::types::{PyDict, PyList, PyString};
+    let window = py
+        .detach(|| read_tail_bounded(Path::new(path), Some(lines), None, false, max_bytes, Some(end)))
+        .map_err(map_tail_io_err)?;
+    let rows = py
+        .detach(|| {
+            let text = std::str::from_utf8(&window.bytes).map_err(|e| e.to_string())?;
+            learning_rows(text, &fields)
+        })
+        .map_err(pyo3::exceptions::PyValueError::new_err)?;
+    let meta = PyDict::new(py);
+    meta.set_item("start_offset", window.start_offset)?;
+    meta.set_item("end_offset", window.end_offset)?;
+    meta.set_item("max_bytes", max_bytes)?;
+    meta.set_item("skipped_oversized", window.skipped_oversized)?;
+    meta.set_item("ceiling_reached", window.ceiling_reached)?;
+    meta.set_item("trailing_oversized", window.trailing_oversized)?;
+    let list = PyList::empty(py);
+    for row in &rows {
+        match row {
+            LearningRow::Whole(line) => list.append(PyString::new(py, line))?,
+            LearningRow::Event(entries) => {
+                let dict = PyDict::new(py);
+                for (key, value) in entries {
+                    dict.set_item(PyString::intern(py, key), learning_value_to_py(py, value)?)?;
+                }
+                list.append(dict)?;
+            }
+        }
+    }
+    Ok((meta.into_any().unbind(), list.into_any().unbind()))
+}
+
 #[cfg(feature = "extension-module")]
 #[pymodule]
 fn _native(m: &Bound<'_, PyModule>) -> PyResult<()> {
@@ -1648,6 +2138,7 @@ fn _native(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(read_forward_raw, m)?)?;
     m.add_function(wrap_pyfunction!(cli_entry, m)?)?;
     m.add_function(wrap_pyfunction!(count_newlines_raw, m)?)?;
+    m.add_function(wrap_pyfunction!(learning_window, m)?)?;
     Ok(())
 }
 
@@ -2220,5 +2711,66 @@ mod tests {
         let last_only = b"{\"id\":1}\n{\"id\":2,\"t\":\"x\xff\"}\n";
         assert!(decode_rows(last_only, Decode::Strict).is_err());
         assert_eq!(decode_rows(last_only, Decode::Replace).unwrap().len(), 2);
+    }
+
+    fn learning_fields() -> Vec<String> {
+        ["event", "eventId", "state", "routing", "measurements", "executionHistory", "settledFacts"]
+            .map(String::from)
+            .to_vec()
+    }
+
+    #[test]
+    fn learning_row_keeps_only_the_selector_fields() {
+        let fields = learning_fields();
+        let line = r#"{"eventId":"e","event":"record","noise":{"a":[1,2]},"routing":{"selection":{"request":"big","selected":{"effort":"high","model":"m"}}},"measurements":{"x":1},"executionHistory":{"complete":true,"attempts":[{"startedAt":1.5,"z":0},7]},"settledFacts":{"kind":"06","other":1,"routing":{}}}"#;
+        let LearningRow::Event(row) = learning_row(line, &fields).unwrap() else { panic!("not projected") };
+        use LearningValue::{Bool, Float, List, Map, Null, Str};
+        let get = |name: &str| row.iter().find(|(key, _)| *key == name).map(|(_, value)| value.clone());
+        assert_eq!(row.iter().map(|(key, _)| *key).collect::<Vec<_>>(),
+            ["event", "eventId", "routing", "measurements", "executionHistory", "settledFacts"]);
+        assert_eq!(get("routing"), Some(Map(vec![("selection".into(), Map(vec![("selected".into(), Map(vec![
+            ("modelRevision".into(), Null), ("effort".into(), Str("high".into())),
+            ("harness".into(), Null), ("providerRoute".into(), Null)]))]))])));
+        assert_eq!(get("measurements"), Some(Map(vec![("reportAnchor".into(), Null)])));
+        assert_eq!(get("executionHistory"), Some(Map(vec![("complete".into(), Bool(true)),
+            ("attempts".into(), List(vec![Map(vec![("startedAt".into(), Float(1.5)), ("failureCause".into(), Null)])]))])));
+        assert_eq!(get("settledFacts"), Some(Map(vec![("kind".into(), Str("06".into()))])));
+    }
+
+    #[test]
+    fn learning_row_hands_back_rows_it_must_not_trim() {
+        let fields = learning_fields();
+        for line in [r#"{"event":"record"}"#, r#"{"event":"reopen","eventId":"d"}"#, r#"{"event":"record","eventId":7}"#, "[]"] {
+            assert_eq!(learning_row(line, &fields), Ok(LearningRow::Whole(line)), "{line}");
+        }
+    }
+
+    #[test]
+    fn learning_row_refuses_what_it_cannot_reproduce() {
+        let fields = learning_fields();
+        for tail in [r#""state":"\ud800""#, r#""state":99999999999999999999"#, r#""state":NaN"#, r#""routing":"x""#,
+            r#""executionHistory":{"attempts":{"a":1}}"#, r#""state":"#] {
+            let line = format!(r#"{{"event":"record","eventId":"e",{tail}}}"#);
+            assert!(learning_row(&line, &fields).is_err(), "{line}");
+        }
+        assert!(learning_row(r#"{"event":"record","eventId":"e"} x"#, &fields).is_err());
+    }
+
+    // Python raises on these even though the selector drops the field.
+    #[test]
+    fn learning_row_refuses_ignored_values_python_cannot_decode() {
+        let fields = learning_fields();
+        let row = |junk: &str| format!(r#"{{"event":"record","eventId":"e","junk":{junk}}}"#);
+        let nested = |depth: usize| format!("{}{}", "[".repeat(depth), "]".repeat(depth));
+        let request = |value: &str| format!(r#"{{"event":"record","eventId":"e","routing":{{"selection":{{"request":{value}}}}}}}"#);
+        for line in [row(&"9".repeat(5000)), row(&format!("-{}", "9".repeat(4301))), row(&"9".repeat(641)), request(&"9".repeat(5000)),
+            row(&nested(10_000)), request(&nested(10_000)), row(&nested(256))] {
+            assert!(learning_row(&line, &fields).is_err(), "{}", &line[..60]);
+        }
+        // Shallow rows with many brackets, brackets in strings and 640 digits still pass.
+        for line in [row(&"9".repeat(640)), row(&nested(255)), row(&format!("[{}[]]", "[],".repeat(2000))),
+            row(&format!(r#""\"{}""#, "[".repeat(2000)))] {
+            assert!(matches!(learning_row(&line, &fields), Ok(LearningRow::Event(_))), "{}", &line[..60]);
+        }
     }
 }

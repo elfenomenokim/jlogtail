@@ -3,6 +3,22 @@
 All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project uses `MAJOR.MINOR.PATCH`.
 
+## [0.3.4] - 2026-12-19
+
+### Added
+
+- `jlogtail.learning_window(path, end, max_bytes, lines, fields)`: reads the same
+  window as `tail_window` in line mode and returns FH outcome events already decoded and cut down
+  to `fields`. Rows it does not trim come back as `str`. It raises `ValueError` for a
+  row that is malformed or might not decode exactly as Python's `json.loads` would
+  (lone surrogates, integers over 64 bits, NaN, digit runs over 640, nesting over 256),
+  so the caller can decode that window itself.
+
+### Performance
+
+- FH's selector window (16 MiB, 3,244 events, M5, median of 5), the whole call with its
+  checks and fold: 105.8 -> 46.1 ms against `tail_window` plus `json.loads`.
+
 ## [0.3.3] - 2026-12-05
 
 ### Added

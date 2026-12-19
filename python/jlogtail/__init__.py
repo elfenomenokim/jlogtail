@@ -4,6 +4,7 @@ import os
 import warnings
 from ._native import DEFAULT_MAX_BYTES
 from ._native import count_newlines_raw as _count_newlines_raw
+from ._native import learning_window as _learning_window_raw
 from ._native import read_forward_raw as _read_forward_raw
 from ._native import select_native as _select_native_raw
 from ._native import tail_raw as _tail_raw
@@ -105,6 +106,19 @@ def select_native(path):
     return json.loads(metadata), [json.loads(row) for row in rows]
 
 
+def learning_window(path, end, max_bytes, lines, fields):
+    """Read the window of ``tail_window(path, end=end, max_bytes=max_bytes, lines=lines)``, already decoded.
+
+    For FH's worker selector. Returns ``(meta, rows)``, oldest first, with the
+    same ``meta``. A ``record`` or ``lifecycle`` event with an ``eventId`` is a
+    dict holding only ``fields``, with its routing, measurements, execution
+    history and settled facts trimmed as the selector trims them. Any other row
+    is its undecoded ``str``. Raises ``ValueError`` when a row is malformed or
+    might not decode exactly as ``json.loads`` would: decode that window in Python.
+    """
+    return _learning_window_raw(os.fspath(path), end, max_bytes, lines, fields)
+
+
 def count_newlines(source, limit):
     """Count newline bytes in the first `limit` bytes of a file, never reading past it.
 
@@ -118,4 +132,4 @@ def count_newlines(source, limit):
     return _count_newlines_raw(f"/dev/fd/{source.fileno()}", max(0, int(limit)))
 
 
-__all__ = ["DEFAULT_MAX_BYTES", "tail", "tail_window", "read_forward", "select_native", "count_newlines"]
+__all__ = ["DEFAULT_MAX_BYTES", "tail", "tail_window", "read_forward", "select_native", "count_newlines", "learning_window"]
