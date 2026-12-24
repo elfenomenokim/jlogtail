@@ -1,0 +1,38 @@
+{
+ "out": "bench-results.{lang}.{theme}",
+ "width": 560,
+ "accent": ["#4338CA", "#A5B4FC"],
+ "stack": [
+  {
+   "text": ["Time to read the last 1,000 rows", "마지막 1,000줄을 읽는 시간"],
+   "strong": true
+  },
+  {
+   "text": ["2.18 GB file, average of 10 runs, M5 Pro", "2.18GB 파일, 10회 평균, M5 Pro"]
+  },
+  {
+   "bars": [
+    {
+     "label": "jlogtail",
+     "at": "results.0.summary.time_wall_clock.mean",
+     "look": "accent"
+    },
+    {
+     "label": "tail + jq",
+     "at": "results.1.summary.time_wall_clock.mean"
+    },
+    {
+     "label": ["Python, whole file", "Python으로 전체 읽기"],
+     "at": "results.2.summary.time_wall_clock.mean"
+    }
+   ],
+   "source": "../bench/m5-hyperfine.json",
+   "scale": 1000,
+   "digits": 1,
+   "unit": "ms"
+  },
+  {
+   "text": ["jq also parses and rewrites those rows.", "jq는 그 줄들을 해석해서 다시 쓰는 일까지 합니다."]
+  }
+ ]
+}

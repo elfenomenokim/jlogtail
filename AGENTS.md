@@ -41,7 +41,7 @@ Run `cargo build --release` in this directory. Install the Rust command with `ca
 - Emit only complete records in follow mode. Keep an unterminated suffix for the next poll, including the one already present when follow starts, and compare file IDs to detect rotation.
 - Classify an oversized record from its own first bytes, not from the scan segment that happens to hold them; a record can start in the last byte of a block.
 - Enforce the `max_bytes` ceiling (`DEFAULT_MAX_BYTES`, 64 MiB) across `read_tail` / `read_tail_bounded`, follow-mode chunk reads, and incomplete-record buffering; skip oversized records with a clear marker instead of growing an unbounded buffer.
-- Keep Python `tail()` on the shared Rust suffix reader. Preserve `native-history-tail.py` metadata keys and oldest-to-newest output order.
+- Keep Python `tail()` on the shared Rust suffix reader. Preserve `jlogtail native-history` metadata keys and oldest-to-newest output order.
 - Demo records must be synthetic. Benchmarks may read a temporary copy of a real transcript, never its live source.
 - Do not publish to GitHub, PyPI or crates.io from this checkout.
 - Keep generated `target/` and `.venv/` files out of `public.json`.
@@ -61,7 +61,7 @@ A change is a real defect when it:
 - drifts a byte window off a line boundary, exposing a partial last line as a record.
 - emits an incomplete record in follow mode, drops the unterminated suffix it must keep, or misses a rotation because file IDs are not compared.
 - classifies an oversized record from the segment holding it instead of from its own first bytes.
-- moves Python `tail()` off the shared Rust suffix reader, or changes the `native-history-tail.py` metadata keys or oldest-to-newest order.
+- moves Python `tail()` off the shared Rust suffix reader, or changes the `jlogtail native-history` metadata keys or oldest-to-newest order.
 - changes a CLI flag, JSON field or exit code that the README documents.
 
 Not defects: wording, formatting, comment style, requested extra tests, or a renamed helper.

@@ -1,0 +1,32 @@
+{
+ "out": "tail-flow.{lang}.{theme}",
+ "width": 560,
+ "accent": ["#4338CA", "#A5B4FC"],
+ "stack": [
+  {
+   "box": ["Everything before", "그 앞의 모든 줄"],
+   "note": ["skipped, however big the file is", "파일이 아무리 커도 건너뜀"],
+   "look": "dashed",
+   "h": 120
+  },
+  {
+   "box": ["The last rows", "마지막 줄들"],
+   "note": ["found by reading backwards from the end", "파일 끝에서 거꾸로 읽어 찾음"],
+   "look": "accent"
+  },
+  {
+   "arrow": ["--filter and --fields", "--filter와 --fields"]
+  },
+  {
+   "box": ["Only what you asked for", "필요한 것만 출력"]
+  },
+  {
+   "arrow": ["with --follow", "--follow를 주면"]
+  },
+  {
+   "box": ["New rows as they are finished", "새 줄이 완성될 때마다 출력"],
+   "note": ["starts over if the file is replaced or cut", "파일이 바뀌거나 줄면 처음부터 다시 읽음"],
+   "look": "soft"
+  }
+ ]
+}
