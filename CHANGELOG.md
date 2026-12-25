@@ -3,6 +3,17 @@
 All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project uses `MAJOR.MINOR.PATCH`.
 
+## [0.3.6] - 2026-12-26
+
+### Fixed
+
+- A build from the published source files no longer fails on a module that is not part of them.
+
+### Changed
+
+- README rewritten for a first-time user in English and Korean; options, the Python API, measurements, platforms and limits moved to `docs/reference.md` and `docs/ko/reference.md`.
+- Package and repository description.
+
 ## [0.3.5] - 2026-12-19
 
 ### Added

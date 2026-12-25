@@ -1,108 +1,118 @@
 <div align="center">
 
-<img src="https://raw.githubusercontent.com/elfenomenokim/jlogtail/main/docs/logo.svg" width="96" height="96" alt="jlogtail: the last lines of a file, measured from the end">
+<img src="https://raw.githubusercontent.com/elfenomenokim/jlogtail/main/docs/logo.svg" width="96" height="96" alt="jlogtail logo: reading a file from its end">
 
 # jlogtail
-[한국어](README.ko.md)
 
-A Rust command-line tool and Python module that read the end of large JSON Lines transcripts without loading the whole file.
+**See the last messages of a huge agent log without opening the whole file.**
 
-Rust · Python 3.9+
+[한국어](https://github.com/elfenomenokim/jlogtail/blob/main/README.ko.md) · [Install](#install) · [First use](#first-use) · [Reference](https://github.com/elfenomenokim/jlogtail/blob/main/docs/reference.md)
 
-[![pypi](https://img.shields.io/pypi/v/jlogtail?label=pypi)](https://pypi.org/project/jlogtail/)
-[![license](https://img.shields.io/github/license/elfenomenokim/jlogtail)](https://github.com/elfenomenokim/jlogtail/blob/main/LICENSE)
-
-5.0 ms for the tail of a 2.18 GB transcript, against 66.5 ms for `tail | jq` and 1395.6 ms for a full Python read, from the saved 10-run file.
-
-[Install](#install) · [Quick start](#quick-start) · [How it reads](#how-it-reads)
+[![PyPI](https://img.shields.io/pypi/v/jlogtail)](https://pypi.org/project/jlogtail/) [![tests](https://github.com/elfenomenokim/jlogtail/actions/workflows/tests.yml/badge.svg)](https://github.com/elfenomenokim/jlogtail/actions/workflows/tests.yml) [![license](https://img.shields.io/github/license/elfenomenokim/jlogtail)](https://github.com/elfenomenokim/jlogtail/blob/main/LICENSE)
 
 </div>
 
 <p align="center">
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/elfenomenokim/jlogtail/main/docs/demo/dark.gif">
-  <img src="https://raw.githubusercontent.com/elfenomenokim/jlogtail/main/docs/demo/light.gif" alt="The CLI selects recent transcript fields from a small JSONL fixture" width="1200">
+  <img src="https://raw.githubusercontent.com/elfenomenokim/jlogtail/main/docs/demo/light.gif" width="900" alt="jlogtail prints the role and text of the last two messages in a sample transcript">
 </picture>
 </p>
 
-The demo uses synthetic transcript rows. It shows field selection, not benchmark data.
+Claude Code, Codex and other coding agents save their sessions as JSON Lines, one record per line, and the files grow large. jlogtail reads backwards from the end, so the newest records come back at once.
+
+Use it to:
+
+- check what an agent said last;
+- watch a session while it works;
+- let a script read only what was added since last time.
+
+## Why use it
+
+- **Fast on big files.** The last 1,000 rows of a 2.18 GB file took 5.0 ms; `tail | jq` took 66.5 ms and reading it all in Python 1,395.6 ms, file already cached ([10 runs on one Mac](https://github.com/elfenomenokim/jlogtail/blob/main/docs/reference.md#measurements)).
+- **Whole records only.** A line that is still being written is left out; with `--follow` it appears once it is complete.
+- **Pick rows and fields in one command,** without writing a jq program.
+- **A command and a Python module.** Nothing to compile on macOS, Linux or x64 Windows.
+
+Need real queries over JSON, or a screen to browse logs? [jq, lnav and others fit better](https://github.com/elfenomenokim/jlogtail/blob/main/docs/reference.md#other-tools).
 
 ## Install
 
+With [uv](https://docs.astral.sh/uv/getting-started/installation/), which brings Python if you have none. Skip the first block if you have uv.
+
+```sh
+curl -LsSf https://astral.sh/uv/install.sh | sh
+```
+
+On Windows, in PowerShell, use this instead:
+
+```powershell
+powershell -ExecutionPolicy ByPass -c "irm https://astral.sh/uv/install.ps1 | iex"
+```
+
+Open a new terminal, then:
+
 ```sh
 uv tool install jlogtail
-# or: pipx install jlogtail
 ```
 
-The wheel installs the `jlogtail` command and the importable `jlogtail` PyO3 module; it needs no Rust. To build the standalone Rust CLI instead, run `cargo install --path .` in a checkout of this repository (it is not on crates.io). Python 3.9+ is required; source builds also require Rust.
+`pipx install jlogtail` works too, with Python 3.9 or later. Command not found? Run `uv tool update-shell` (or `pipx ensurepath`) and open a new terminal.
 
-## Quick start
+## First use
+
+**1. Install it** as above.
+
+**2. Get the sample log,** three made-up messages. In Windows PowerShell, type `curl.exe`.
 
 ```sh
-jlogtail ~/.claude/projects/PROJECT/session.jsonl --lines 20
-jlogtail ~/.codex/sessions/SESSION.jsonl --bytes 65536
-jlogtail transcript.jsonl --filter payload.role=assistant --fields timestamp,payload.role
-jlogtail transcript.jsonl --follow
+curl -sSO https://raw.githubusercontent.com/elfenomenokim/jlogtail/main/docs/demo/agents.jsonl
 ```
 
-Claude Code, Codex, and Pi transcripts use the same JSONL commands. The CLI outputs original rows by default. `--fields` emits a compact object with selected dotted paths. `--filter PATH=VALUE` compares JSON values; unquoted non-JSON values are strings. A byte window skips a partial first record but keeps it when the window starts at a line boundary. Every read path—initial `read_tail`, appended `--follow` reads, and incomplete trailing-record buffering—enforces `--max-bytes` (default 64 MiB). When a record exceeds `--max-bytes`, `jlogtail` skips it and prints a marker to `stderr` instead of growing an unbounded buffer. A row that is already unfinished when follow starts is kept from its first byte when within `--max-bytes`, so the first poll emits the whole row rather than a fragment.
+**3. Read its last two records.**
 
-```console
-$ jlogtail docs/demo/agents.jsonl --lines 2 --fields role,text
+```sh
+jlogtail agents.jsonl --lines 2 --fields "role,text"
+```
+
+```text
 {"role":"assistant","text":"Checkpoint 42 finished."}
 {"role":"assistant","text":"The next run is queued."}
 ```
 
-## How it reads
+**4. Read your own.** This prints your real conversation, so check it before you share it. On macOS or Linux, for your newest Claude Code session:
 
-<picture>
-  <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/elfenomenokim/jlogtail/main/docs/diagrams/tail-flow.en.dark.png">
-  <img src="https://raw.githubusercontent.com/elfenomenokim/jlogtail/main/docs/diagrams/tail-flow.en.light.png" width="560" alt="jlogtail skips everything before the last rows, finds those rows backwards from the end, prints only what you asked for, and with --follow adds new rows as they are finished">
-</picture>
+```sh
+jlogtail "$(ls -t ~/.claude/projects/*/*.jsonl | head -n 1)" --lines 50 --filter type=assistant --fields "timestamp,message.content"
+```
 
-## Why
+It shows the assistant's records among the last 50, content as JSON, tool calls included. For your newest Codex session:
 
-`tail -n 20 file.jsonl | jq .` also starts at the end of the file, and it stays the better choice for richer JSON queries. `jlogtail` finds, filters and trims the rows in one program. It also keeps to complete rows, can continue from a saved byte offset, and notices when a followed file is replaced or cut. It is for large transcripts and repeated polling.
+```sh
+jlogtail "$(ls -t ~/.codex/sessions/*/*/*/*.jsonl | head -n 1)" --lines 20
+```
 
-## Measurements
+On Windows, the files are under `%USERPROFILE%\.claude\projects\` and `%USERPROFILE%\.codex\sessions\`; give jlogtail the path of one. Any other log works the same way: `jlogtail app.jsonl`. Add `--follow` to keep printing new records, and press Ctrl+C to stop.
 
-On M5 Pro, macOS arm64, hyperfine ran 3 warmups and 10 measured runs per command against one 2.18 GB temporary copy. The read-only 272.9 MB source transcript was repeated eight times. Mean wall times were 5.0 ms for jlogtail, 66.5 ms for `tail | jq`, and 1395.6 ms for Python's full read. See the [summary](docs/bench/m5-bench.txt), [raw output](docs/bench/m5-hyperfine.txt), and [raw measurements](docs/bench/m5-hyperfine.json). Results describe this copy and host only.
+From Python, in your project:
 
-<picture>
-  <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/elfenomenokim/jlogtail/main/docs/diagrams/bench-results.en.dark.png">
-  <img src="https://raw.githubusercontent.com/elfenomenokim/jlogtail/main/docs/diagrams/bench-results.en.light.png" width="560" alt="Time to read the last 1,000 rows of a 2.18 GB file, average of 10 runs: jlogtail 5.0 ms, tail and jq 66.5 ms, Python reading the whole file 1,395.6 ms">
-</picture>
+```sh
+pip install jlogtail
+python -c "import jlogtail; print(jlogtail.tail('agents.jsonl', lines=2))"
+```
 
-## Reference
+Using a coding agent? Ask it: "Follow https://github.com/elfenomenokim/jlogtail/blob/main/AGENTS.md and show me the end of" and add the file path. What the agent reads goes to its model provider.
 
-| Option | Meaning |
-|---|---|
-| `--lines N`, `-n N` | Read the last N complete records; default 10 |
-| `--bytes N`, `-c N` | Read N trailing bytes and drop a partial first record unless the window starts at a line boundary |
-| `--from-offset N` | Read complete records forward from a saved byte offset; the next cursor and identity verdict are printed to stderr as `jlogtail: forward: {...}` |
-| `--end N` | Read as if the file ended at byte offset N; the final row must end with a newline at N-1 (otherwise it is dropped), and N beyond the file size exits 2 |
-| `--follow`, `-f` | Emit complete appended records; restart from byte 0 after replacement or truncation |
-| `--filter PATH=VALUE` | Of the rows that were read, keep those whose dotted key path equals the JSON value |
-| `--fields PATH,...` | Emit only the selected dotted paths as a compact object |
-| `--poll-ms N` | Follow poll interval; default 250 ms |
-| `--max-bytes N` | Memory ceiling in bytes for `read_tail`, follow reads, and pending incomplete records; default 67108864 (64 MiB) |
-| `--keep-partial-first` | Keep the first partial row in a byte window |
-| `--version`, `-V` | Print the `jlogtail` version and exit |
+## Before you use it
 
-The Python module provides `jlogtail.tail(path, lines=10, byte_window=None, max_bytes=jlogtail.DEFAULT_MAX_BYTES, keep_partial_first=False, errors="strict", raw=False)` for raw complete rows (emitting a `RuntimeWarning` if a record is skipped or the window hits `max_bytes`). `errors` is `"strict"` (default: invalid UTF-8 raises `ValueError`), `"replace"` (U+FFFD per invalid sequence) or `"ignore"` (drop invalid bytes); rows are split before decoding, so one damaged row never affects its neighbors. With `raw=True`, each row is a `bytes` object holding the row exactly as stored in the file, without its trailing `\n`; no UTF-8 decode happens, so invalid bytes pass through unchanged and `errors` is ignored. `jlogtail.tail_window(...)` returns `(meta, rows)` with `end_offset`, `max_bytes`, `skipped_oversized`, `ceiling_reached`, and `trailing_oversized`; with `blob=True` it returns `(meta, data)` where `data` is one `bytes` object holding the selected complete rows with their trailing newlines (`b"".join(row + b"\n" for row in raw_rows)`), built without per-row objects — `errors` and `raw` are ignored on the blob path. `jlogtail.read_forward(path, offset=0, max_bytes=jlogtail.DEFAULT_MAX_BYTES, errors="strict", raw=False, blob=False)` reads forward from a saved byte offset and returns `(meta, rows)` — or `(meta, data)` with `blob=True`: `meta["new_offset"]` is the cursor to save, and `meta["identity_ok"]` is false — with `rows` empty — when the file was replaced, shrank below the offset, or changed during the read, so callers rescan instead of guessing. An unterminated trailing row is held until it completes. `jlogtail.select_native(path)` returns a metadata dictionary and oldest-to-newest Codex message objects. `jlogtail native-history PATH` prints the metadata first, then the Codex records in oldest-to-newest order.
+- **Transcripts can hold passwords and private text.** Rows print as stored.
+- **`--filter` looks only at the rows that `--lines` read** (10 by default). If nothing prints, raise `--lines`.
+- **A record larger than 64 MiB is skipped** with a message; `--max-bytes` changes the limit.
+- **`--follow` on a file that gets replaced** has been tried on macOS, not on Linux or Windows.
 
-`jlogtail.learning_window(path, end, max_bytes, lines, fields)` returns the same window with worker-outcome events already decoded and cut down to `fields`; it raises `ValueError` when a row might not decode exactly as `json.loads` would.
+[All options, the Python API, measurements and limits](https://github.com/elfenomenokim/jlogtail/blob/main/docs/reference.md) · [Changes](https://github.com/elfenomenokim/jlogtail/blob/main/CHANGELOG.md) · [Contributing](https://github.com/elfenomenokim/jlogtail/blob/main/CONTRIBUTING.md)
 
-`jlogtail._native.routing_directory_complete(text)` is an internal hint for FH's routing snapshot reader: `True` when the JSON object at the start of `text` is complete, `False` when more text is needed, `None` when Python should decide.
+---
 
-## Limits
+If it saved you from opening a giant log, a star helps others find it. A record read wrong? [Open an issue](https://github.com/elfenomenokim/jlogtail/issues).
 
-The benchmark and demo ran on macOS arm64. An automatic check runs the unit tests and the demo command on Linux, macOS and Windows. Follow compares platform file IDs and resets when it observes a shorter file; following a file that is replaced while it runs has not been tried on Linux or Windows. `--lines` counts rows before `--filter` is applied, so a filter can print fewer rows, or none. A filter requires valid JSON. A follow poll waits for the newline that completes each row. Records larger than `--max-bytes` (default 64 MiB) are skipped with a clear `stderr` marker (or Python `RuntimeWarning` and metadata count) rather than buffering past the ceiling.
-
-## Contributing
-
-Issues and pull requests are welcome. See [CONTRIBUTING.md](CONTRIBUTING.md) for the build, the fixture check and the review process.
-
-## License
-
-MIT. See [LICENSE](LICENSE).
+[MIT](https://github.com/elfenomenokim/jlogtail/blob/main/LICENSE)

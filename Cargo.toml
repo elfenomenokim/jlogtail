@@ -1,9 +1,10 @@
 [package]
 name = "jlogtail"
-version = "0.3.5"
+version = "0.3.6"
 edition = "2021"
-description = "Tail large JSON Lines transcripts by record or byte window"
+description = "Command-line tool and Python module to tail large JSON Lines (JSONL) logs: read the last records of Claude Code and Codex transcripts without loading the whole file. Written in Rust."
 license = "MIT"
+build = "src/build.rs"
 
 [lib]
 name = "jlogtail"

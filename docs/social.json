@@ -1,9 +1,9 @@
 {
   "name": "jlogtail",
-  "sentence": "A Rust command-line tool and Python module that read the end of large JSON Lines transcripts without loading the whole file.",
+  "sentence": "See the last messages of a huge agent log without opening the whole file.",
   "tag": "RUST · JSONL",
   "terminal": [
-    "$ jlogtail agents.jsonl --lines 2 --fields text",
+    "$ jlogtail agents.jsonl --lines 2 --fields \"text\"",
     "{\"text\":\"Checkpoint 42 finished.\"}",
     "{\"text\":\"The next run is queued.\"}"
   ],

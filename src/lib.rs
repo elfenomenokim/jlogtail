@@ -1,6 +1,8 @@
 #[cfg(feature = "extension-module")]
 use pyo3::prelude::*;
 mod cli;
+#[cfg(internal)]
+mod wake;
 use serde::de::{DeserializeSeed, Deserializer, IgnoredAny, MapAccess, Visitor};
 use serde::Deserialize;
 use serde_json::{json, Value};

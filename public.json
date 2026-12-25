@@ -1,6 +1,6 @@
 {
   "repo": "jlogtail",
-  "description": "A Rust command-line tool and Python module that read the end of large JSON Lines transcripts without loading the whole file.",
+  "description": "Command-line tool and Python module to tail large JSON Lines (JSONL) logs: read the last records of Claude Code and Codex transcripts without loading the whole file. Written in Rust.",
   "topics": [
     "cli",
     "jsonl",
@@ -27,6 +27,8 @@
     "python/tests/test_end.py",
     "python/tests/test_raw.py",
     "python/tests/test_blob.py",
+    "python/tests/test_public_files.py",
+    "src/build.rs",
     "src/cli.rs",
     "src/lib.rs",
     "src/main.rs",
@@ -60,6 +62,8 @@
     "docs/diagrams/tail-flow.ko.light.svg",
     "docs/social.png",
     "docs/social.json",
+    "docs/reference.md",
+    "docs/ko/reference.md",
     ".github/workflows/claude.yml",
     ".github/workflows/tests.yml",
     "CONTRIBUTING.md",

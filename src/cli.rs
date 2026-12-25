@@ -406,6 +406,10 @@ fn execute(o: Options) -> Result<(), String> {
     }
 }
 pub fn run(args: Vec<String>) -> Result<(), String> {
+    #[cfg(internal)]
+    if args.first().map(String::as_str) == Some("wake-reasons") {
+        return crate::wake::run(&args[1..]);
+    }
     if args.first().map(String::as_str) == Some("native-history") {
         let path = args
             .get(1)
